@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Emoji Obfuscator</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: #0e0e12; color: #eee; margin: 0; padding: 16px;
+    font-family: -apple-system, system-ui, sans-serif; font-size: 16px;
+  }
+  h1 { color: #ff5c8a; font-size: 22px; margin: 4px 0 8px; }
+  .desc { font-size: 13px; opacity: 0.7; margin-bottom: 14px; }
+  textarea {
+    width: 100%; min-height: 160px; background: #1a1a22; color: #7fff7f;
+    border: 1px solid #333; border-radius: 12px; padding: 12px;
+    font-family: Menlo, monospace; font-size: 13px; direction: ltr;
+    resize: vertical;
+  }
+  button {
+    width: 100%; background: #ff5c8a; color: #fff; border: 0;
+    padding: 14px; border-radius: 12px; font-size: 16px; font-weight: 700;
+    margin: 10px 0; cursor: pointer;
+  }
+  button:active { background: #ff3d75; }
+  button.alt { background: #2a2a35; }
+  button.alt:active { background: #3a3a45; }
+  .out {
+    background: #1a1a22; padding: 12px; border-radius: 12px;
+    word-break: break-all; font-size: 12px; direction: ltr;
+    max-height: 280px; overflow: auto; white-space: pre-wrap;
+    font-family: Menlo, monospace; display: none;
+  }
+  .status { font-size: 13px; padding: 10px; border-radius: 10px; margin-top: 8px; display: none; }
+  .ok { background: #123612; color: #7fff7f; display: block; }
+  .err { background: #361212; color: #ff8f8f; display: block; }
+</style>
+</head>
+<body>
+<h1>😈 Emoji Obfuscator</h1>
+<div class="desc">ألصق كود Lua → احصل على سكربت إيموجي مشفر جاهز لـ Delta</div>
+
+<textarea id="src" placeholder="print('hello roblox')" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+<button id="btnEnc">🔐 تشفير</button>
+
+<div id="out" class="out"></div>
+<button id="btnCopy" class="alt" style="display:none">📋 نسخ الناتج</button>
+<div id="status" class="status"></div>
+
+<script>
+(function() {
+  // ----- Emoji pool -----
+  function getEmojiPool() {
+    const ranges = [
+      [0x1F300, 0x1F5FF],
+      [0x1F600, 0x1F64F],
+      [0x1F680, 0x1F6FF],
+      [0x1F900, 0x1F9FF],
+      [0x1FA00, 0x1FAFF]
+    ];
+    const pool = [];
+    for (const [s, e] of ranges) {
+      for (let cp = s; cp <= e; cp++) {
+        pool.push(String.fromCodePoint(cp));
+      }
+    }
+    return pool;
+  }
+  const POOL = getEmojiPool();
+
+  // ----- Seeded RNG -----
+  function mulberry32(seed) {
+    return function() {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function seededShuffle(arr, rng) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = a[i]; a[i] = a[j]; a[j] = tmp;
+    }
+    return a;
+  }
+
+  // ----- Obfuscate -----
+  function obfuscate(luaSource) {
+    const seed = (Math.random() * 0xFFFFFFFF) >>> 0;
+    const rng = mulberry32(seed);
+    const data = new TextEncoder().encode(luaSource);
+    const keyBase = 1 + Math.floor(rng() * 255);
+
+    const encrypted = new Uint8Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+      const chunk = Math.floor(i / 6);
+      const key = ((keyBase * (chunk + 1)) + chunk * 37) & 0xFF;
+      encrypted[i] = data[i] ^ key;
+    }
+
+    const shuffled = seededShuffle(POOL, rng);
+    const emojiMap = shuffled.slice(0, 256);
+
+    let emojiStr = '';
+    for (let i = 0; i < encrypted.length; i++) emojiStr += emojiMap[encrypted[i]];
+
+    const cps = emojiMap.map(e => e.codePointAt(0));
+
+    const lua =
+      '-- Protected by EmojiObf | Build #' + seed + '\n' +
+      'local B={' + cps.join(',') + '}\n' +
+      'local K=' + keyBase + '\n' +
+      'local E=[==[' + emojiStr + ']==]\n' +
+      'local M={}\n' +
+      'for i=1,256 do M[utf8.char(B[i])]=i-1 end\n' +
+      'local o,n={},0\n' +
+      'for _,cp in utf8.codes(E) do\n' +
+      '  local b=M[cp]\n' +
+      '  if b then\n' +
+      '    n=n+1\n' +
+      '    local c=math.floor((n-1)/6)\n' +
+      '    local k=(K*(c+1)+c*37)%256\n' +
+      '    o[n]=string.char(bit32.bxor(b,k))\n' +
+      '  end\n' +
+      'end\n' +
+      'local src=table.concat(o)\n' +
+      'if #src<4 then return warn("[!] corrupted") end\n' +
+      'local fn,e=loadstring(src)\n' +
+      'if fn then\n' +
+      '  local ok,er=pcall(fn)\n' +
+      '  if not ok then warn("[!] runtime: "..tostring(er)) end\n' +
+      'else warn("[!] syntax: "..tostring(e)) end\n';
+
+    return { output: lua, seed: seed };
+  }
+
+  // ----- UI -----
+  const srcEl = document.getElementById('src');
+  const outEl = document.getElementById('out');
+  const statusEl = document.getElementById('status');
+  const copyBtn = document.getElementById('btnCopy');
+
+  document.getElementById('btnEnc').addEventListener('click', function() {
+    const src = srcEl.value;
+    if (!src.trim()) {
+      statusEl.className = 'status err';
+      statusEl.textContent = '⚠️ الرجاء إدخال كود Lua أولاً';
+      return;
+    }
+    if (src.length > 100000) {
+      statusEl.className = 'status err';
+      statusEl.textContent = '⚠️ الكود كبير جداً (الحد 100KB)';
+      return;
+    }
+    try {
+      const r = obfuscate(src);
+      outEl.textContent = r.output;
+      outEl.style.display = 'block';
+      copyBtn.style.display = 'block';
+      statusEl.className = 'status ok';
+      statusEl.textContent = '✅ تم التشفير | Build #' + r.seed + ' | ' + r.output.length + ' حرف';
+    } catch (err) {
+      statusEl.className = 'status err';
+      statusEl.textContent = '❌ خطأ: ' + err.message;
+    }
+  });
+
+  copyBtn.addEventListener('click', function() {
+    const txt = outEl.textContent;
+    function done() {
+      copyBtn.textContent = '✅ تم النسخ!';
+      setTimeout(function() { copyBtn.textContent = '📋 نسخ الناتج'; }, 1500);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(done).catch(function() {
+        fallbackCopy(txt, done);
+      });
+    } else {
+      fallbackCopy(txt, done);
+    }
+  });
+
+  function fallbackCopy(txt, cb) {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { document.execCommand('copy'); cb(); }
+    catch (e) { alert('انسخ يدوياً من الصندوق'); }
+    document.body.removeChild(ta);
+  }
+})();
+</script>
+</body>
+</html>
